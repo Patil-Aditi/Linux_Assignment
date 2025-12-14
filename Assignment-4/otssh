@@ -1,0 +1,136 @@
+#!/bin/bash
+
+CONFIG_FILE="$HOME/.otssh_config"
+
+
+touch "$CONFIG_FILE"
+
+print_usage() {
+    echo "Usage:"
+    echo "  Add:     otssh -a -n <name> -h <host> -u <user> [-p <port>] [-i <identity_file>]"
+    echo "  List:    otssh -l [-d]"
+    echo "  Update:  otssh -U -n <name> -h <host> -u <user> [-p <port>] [-i <identity_file>]"
+    echo "  Remove:  otssh -r <name>"
+    echo "  Connect: otssh <name>"
+}
+
+add_connection() {
+    local name="$1" host="$2" user="$3" port="$4" identity="$5"
+
+    
+    grep -v "^$name:" "$CONFIG_FILE" > "${CONFIG_FILE}.tmp"
+    mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+
+    echo "$name:$host:$user:$port:$identity" >> "$CONFIG_FILE"
+    echo "[INFO]: Added connection '$name'"
+}
+
+list_connections() {
+    local detailed="$1"
+    if [[ "$detailed" == "true" ]]; then
+        while IFS=: read -r name host user port identity; do
+            [[ -z "$name" ]] && continue
+            cmd="ssh"
+            [[ -n "$port" ]] && cmd="$cmd -p $port"
+            [[ -n "$identity" ]] && cmd="$cmd -i $identity"
+            cmd="$cmd $user@$host"
+            echo "$name: $cmd"
+        done < "$CONFIG_FILE"
+    else
+        cut -d: -f1 "$CONFIG_FILE" | grep -v '^$'
+    fi
+}
+
+update_connection() {
+    local name="$1" host="$2" user="$3" port="$4" identity="$5"
+    if grep -q "^$name:" "$CONFIG_FILE"; then
+        add_connection "$name" "$host" "$user" "$port" "$identity"
+        echo "[INFO]: Updated connection '$name'"
+    else
+        echo "[ERROR]: Connection '$name' does not exist."
+    fi
+}
+
+remove_connection() {
+    local name="$1"
+    if grep -q "^$name:" "$CONFIG_FILE"; then
+        grep -v "^$name:" "$CONFIG_FILE" > "${CONFIG_FILE}.tmp"
+        mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+        echo "[INFO]: Removed connection '$name'"
+    else
+        echo "[ERROR]: Connection '$name' not found."
+    fi
+}
+
+connect_to_server() {
+    local name="$1"
+    line=$(grep "^$name:" "$CONFIG_FILE")
+    if [[ -z "$line" ]]; then
+        echo "[ERROR]: Server information is not available, please add server first"
+        exit 1
+    fi
+
+    IFS=: read -r _name host user port identity <<< "$line"
+    port_opt=""
+    id_opt=""
+
+    [[ -n "$port" ]] && port_opt="-p $port"
+    [[ -n "$identity" ]] && id_opt="-i $identity"
+
+    echo "Connecting to $name on ${port:-22} port as $user via ${identity:-default ssh key}"
+    ssh $port_opt $id_opt "$user@$host"
+}
+
+
+if [[ $# -eq 0 ]]; then
+    print_usage
+    exit 1
+fi
+
+case "$1" in
+    -a) 
+        shift
+        while getopts "n:h:u:p:i:" opt; do
+            case $opt in
+                n) name="$OPTARG" ;;
+                h) host="$OPTARG" ;;
+                u) user="$OPTARG" ;;
+                p) port="$OPTARG" ;;
+                i) identity="$OPTARG" ;;
+            esac
+        done
+        [[ -z "$name" || -z "$host" || -z "$user" ]] && { echo "[ERROR]: Missing required fields"; exit 1; }
+        add_connection "$name" "$host" "$user" "$port" "$identity"
+        ;;
+    -l) 
+        shift
+        if [[ "$1" == "-d" ]]; then
+            list_connections true
+        else
+            list_connections false
+        fi
+        ;;
+    -U) 
+        shift
+        while getopts "n:h:u:p:i:" opt; do
+            case $opt in
+                n) name="$OPTARG" ;;
+                h) host="$OPTARG" ;;
+                u) user="$OPTARG" ;;
+                p) port="$OPTARG" ;;
+                i) identity="$OPTARG" ;;
+            esac
+        done
+        [[ -z "$name" || -z "$host" || -z "$user" ]] && { echo "[ERROR]: Missing required fields"; exit 1; }
+        update_connection "$name" "$host" "$user" "$port" "$identity"
+        ;;
+    -r) 
+        shift
+        [[ -z "$1" ]] && { echo "[ERROR]: Must specify a connection name"; exit 1; }
+        remove_connection "$1"
+        ;;
+    *) 
+        connect_to_server "$1"
+        ;;
+esac
+
